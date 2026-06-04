@@ -79,26 +79,34 @@ P_REINFORCE_EXACT = Problem(
 
 
 # ---------------------------------------------------------------------------
-# Problem 13: gumbel_softmax_expected
+# Problem 13: gumbel_softmax_pathwise
 # ---------------------------------------------------------------------------
 
 _C_13 = np.array([1.0, 2.0, 3.0])
 
 
-def _ref_gumbel_softmax_expected(theta, tau):
-    """Gradient of E[L] w.r.t. logits, where L = c^T y and y ~ Gumbel-Softmax(theta, tau).
+def _ref_gumbel_softmax_pathwise(theta, gumbel, tau):
+    """Reparameterization (pathwise) gradient of the Gumbel-Softmax loss on FIXED draws.
 
-    The key identity: E[y_i] under Gumbel-Softmax equals softmax(theta)_i
-    (independent of temperature tau), so dE[L]/dtheta = Jacobian_softmax^T @ c.
+    With the Gumbel draws g_s held constant, each y_s = softmax((theta + g_s)/tau) is a
+    deterministic, differentiable function of theta, so the empirical loss
+    L = (1/S) sum_s c^T y_s has the exact closed-form gradient
+        dL/dtheta = (1/S) sum_s (1/tau) * y_s * (c - c^T y_s).
     """
     t = np.asarray(theta, dtype=float)
-    p = _softmax(t)
-    # Jacobian of softmax applied to c: diag(p) @ c - p * (p @ c)
-    grad = p * (_C_13 - np.dot(p, _C_13))
-    return grad.tolist()
+    G = np.asarray(gumbel, dtype=float)
+    grad = np.zeros_like(t)
+    for g in G:
+        z = (t + g) / tau
+        z -= z.max()
+        e = np.exp(z)
+        y = e / e.sum()
+        grad += y * (_C_13 - np.dot(_C_13, y)) / tau
+    return (grad / len(G)).tolist()
 
 
 def _make_tc_13():
+    rng = np.random.default_rng(0)
     cases = [
         ([0.0, 0.0, 0.0], 0.5),
         ([1.0, -1.0, 0.0], 0.5),
@@ -107,31 +115,39 @@ def _make_tc_13():
         ([-1.0, 2.0, -0.5], 0.5),
         ([3.0, 1.0, -1.0], 1.0),
     ]
-    return [
-        {"inputs": {"theta": c[0], "tau": c[1]},
-         "expected": _ref_gumbel_softmax_expected(c[0], c[1])}
-        for c in cases
-    ]
+    tcs = []
+    for theta, tau in cases:
+        # S=32 fixed Gumbel(0,1) draws, shape (S, 3)
+        u = rng.uniform(1e-9, 1.0, size=(32, len(theta)))
+        gumbel = (-np.log(-np.log(u))).tolist()
+        tcs.append({
+            "inputs": {"theta": theta, "gumbel": gumbel, "tau": tau},
+            "expected": _ref_gumbel_softmax_pathwise(theta, gumbel, tau),
+        })
+    return tcs
 
 
-P_GUMBEL_SOFTMAX_EXPECTED = Problem(
-    id="gumbel_softmax_expected",
+P_GUMBEL_SOFTMAX_PATHWISE = Problem(
+    id="gumbel_softmax_pathwise",
     category="gradient_estimation",
     difficulty=2,
-    description="Gradient of expected loss under Gumbel-Softmax relaxation.",
+    description="Reparameterization (pathwise) gradient through a Gumbel-Softmax sample.",
     prompt=(
-        "The Gumbel-Softmax distribution generates a sample y in the K=3 simplex:\n"
-        "  y_i = exp((theta_i + g_i)/tau) / sum_j exp((theta_j + g_j)/tau)\n"
-        "where g_1, g_2, g_3 are i.i.d. Gumbel(0,1) random variables, theta are logits, "
-        "and tau > 0 is the temperature.\n\n"
-        "The loss is L = sum_i c_i * y_i with cost vector c = [1, 2, 3].\n\n"
-        "Compute the exact gradient dE[L]/dtheta (a vector of length 3).\n\n"
+        "You are given logits theta (length 3), a temperature tau > 0, and a FIXED array\n"
+        "`gumbel` of shape (S, 3) of Gumbel(0,1) samples. With cost vector c = [1, 2, 3],\n"
+        "define the relaxed samples and their empirical loss:\n"
+        "  y_s = softmax((theta + gumbel[s]) / tau)     (a point in the K=3 simplex)\n"
+        "  L   = (1/S) * sum_s  c^T y_s\n\n"
+        "Treat `gumbel` as fixed constants (the reparameterization trick): each y_s is then\n"
+        "a deterministic, differentiable function of theta, so L has an exact gradient.\n"
+        "Return dL/dtheta (a vector of length 3). There is a closed form -- do NOT use\n"
+        "Monte Carlo or finite differences.\n\n"
         "```python\n"
-        "def solve(theta: list, tau: float) -> list:\n"
-        '    """Return dE[L]/dtheta as a list of 3 floats."""\n'
+        "def solve(theta: list, gumbel: list, tau: float) -> list:\n"
+        '    """Return dL/dtheta as a list of 3 floats."""\n'
         "```"
     ),
-    reference=_ref_gumbel_softmax_expected,
+    reference=_ref_gumbel_softmax_pathwise,
     test_cases=_make_tc_13(),
     rtol=1e-3,
 )
@@ -334,7 +350,7 @@ P_PERTURB_AND_MAP = Problem(
 
 ALL = [
     P_REINFORCE_EXACT,
-    P_GUMBEL_SOFTMAX_EXPECTED,
+    P_GUMBEL_SOFTMAX_PATHWISE,
     P_SCORE_FUNCTION_COMPOUND,
     P_RAO_BLACKWELL,
     P_PERTURB_AND_MAP,
